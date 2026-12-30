@@ -1231,12 +1231,80 @@ class ProwlarrSource(ReleaseSource):
                         query,
                     )
                     expanded = search_indexers(query=query, cats=None)
-                    outcome.results = expanded.results
+                    # shelfmark-local-patch: book-category filter (2026-12-28).
+                    # Expanded (category-less) results are filtered to book and
+                    # audiobook categories. Results carrying no category info at
+                    # all are kept: many book indexers omit categories, and dropping
+                    # them would re-break the zero-result case auto-expand fixes.
+                    def _is_book_like_result(r: dict) -> bool:
+                        r_cats = r.get("categories") or []
+                        r_cat_ids = {
+                            c.get("id") if isinstance(c, dict) else c
+                            for c in r_cats
+                            if (isinstance(c, dict) and c.get("id") is not None)
+                            or isinstance(c, int)
+                        }
+                        if not r_cat_ids:
+                            return True
+                        if r_cat_ids & AUDIOBOOK_CATEGORY_IDS:
+                            return True
+                        return any(cid in BOOK_CATEGORY_RANGE for cid in r_cat_ids)
+
+                    _expanded_before = len(expanded.results)
+                    outcome.results = [
+                        r for r in expanded.results if _is_book_like_result(r)
+                    ]
+                    if len(outcome.results) != _expanded_before:
+                        logger.info(
+                            "Prowlarr: book filter dropped %s non-book expanded result(s) for '%s'",
+                            _expanded_before - len(outcome.results),
+                            query,
+                        )
                     outcome.attempted += expanded.attempted
                     outcome.failed += expanded.failed
                     outcome.skipped += expanded.skipped
                     outcome.last_error = expanded.last_error or outcome.last_error
                     self.last_search_type = "expanded"
+
+                    # shelfmark-local-patch: fallback query expansion (2026-12-29).
+                    # If the filtered expanded results contain ONLY audiobooks, try
+                    # appending "epub" or "ebook" to the query to surface ebooks.
+                    _has_audio = any(
+                        {c.get("id") if isinstance(c, dict) else c
+                         for c in (r.get("categories") or [])
+                         if (isinstance(c, dict) and c.get("id") is not None) or isinstance(c, int)}
+                        & AUDIOBOOK_CATEGORY_IDS
+                        for r in outcome.results
+                    )
+                    _has_ebook = any(
+                        any(cid in BOOK_CATEGORY_RANGE for cid in
+                            {c.get("id") if isinstance(c, dict) else c
+                             for c in (r.get("categories") or [])
+                             if (isinstance(c, dict) and c.get("id") is not None) or isinstance(c, int)})
+                        for r in outcome.results
+                    )
+                    if outcome.results and _has_audio and not _has_ebook:
+                        logger.info(
+                            "Prowlarr: only audiobooks found for '%s', trying ebook fallback queries",
+                            query,
+                        )
+                        for suffix in [" epub", " ebook"]:
+                            fallback_q = query + suffix
+                            _check_timeout()
+                            fallback_outcome = search_indexers(query=fallback_q, cats=None)
+                            fallback_filtered = [
+                                r for r in fallback_outcome.results if _is_book_like_result(r)
+                            ]
+                            if fallback_filtered:
+                                logger.info(
+                                    "Prowlarr: ebook fallback '%s' returned %s result(s)",
+                                    fallback_q, len(fallback_filtered),
+                                )
+                                outcome.results.extend(fallback_filtered)
+                                outcome.attempted += fallback_outcome.attempted
+                                outcome.failed += fallback_outcome.failed
+                                outcome.skipped += fallback_outcome.skipped
+                                break
 
                 attempted_searches += outcome.attempted
                 failed_searches += outcome.failed
