@@ -15,6 +15,7 @@ from shelfmark.core.config import config
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.request_helpers import normalize_optional_text
 from shelfmark.core.utils import is_audiobook
+from shelfmark.download.activity import release_activity_grace, request_activity_grace
 from shelfmark.download.clients import (
     DownloadClient,
     DownloadState,
@@ -930,6 +931,8 @@ class ExternalClientHandler(DownloadHandler, ABC):
         # Track consecutive "not found" errors - torrents may take time to appear in client
         not_found_count = 0
         max_not_found_retries = 15  # 15 retries * poll interval ~= 30s grace period
+        peer_progress = None
+        peer_window = protocol == "torrent" and client.name == "qbittorrent" and task.content_type == "ebook"
 
         try:
             result: str | None = None
@@ -1012,6 +1015,14 @@ class ExternalClientHandler(DownloadHandler, ABC):
                 # Reset not-found counter on successful status check
                 not_found_count = 0
 
+                # A sparse swarm may take minutes to deliver its next piece. Start the
+                # bounded window on a confirmed transfer, renew only on new high water.
+                if peer_window and status.state == DownloadState.DOWNLOADING and (
+                    peer_progress is None or status.progress > peer_progress
+                ):
+                    request_activity_grace(status_callback, 900)
+                    peer_progress = status.progress
+
                 # Build status message - use client message if provided, else build progress
                 msg = status.message or self._build_progress_message(status)
                 if status.state == DownloadState.PROCESSING:
@@ -1030,6 +1041,9 @@ class ExternalClientHandler(DownloadHandler, ABC):
                 return None
 
             # Handle completed file (wait briefly for files to appear)
+            if peer_progress is not None:
+                release_activity_grace(status_callback)
+                peer_progress = None
             source_path_obj, path_error = self._wait_for_completed_path(
                 client=client,
                 download_id=download_id,
@@ -1059,6 +1073,9 @@ class ExternalClientHandler(DownloadHandler, ABC):
             status_callback("error", str(e))
             self._safe_remove_download(client, download_id, protocol, "polling exception")
             return None
+        finally:
+            if peer_progress is not None:
+                release_activity_grace(status_callback)
 
         # Clean up on success
         if result:
