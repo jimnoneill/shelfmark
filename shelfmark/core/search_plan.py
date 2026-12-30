@@ -241,6 +241,24 @@ def build_release_search_plan(
         if title
     ]
 
+    # shelfmark-local-patch: US/UK title mapping (2026-12-29).
+    # Many books have different titles in US vs UK (e.g., "Philosopher's Stone" vs "Sorcerer's Stone").
+    # Add the alternate as a fallback variant so indexers that use the other title can match.
+    import re as _re
+    _US_UK_PAIRS = [
+        ("philosopher's stone", "sorcerer's stone"),
+        ("sorcerer's stone", "philosopher's stone"),
+    ]
+    for variant in list(title_variants):
+        for a, b in _US_UK_PAIRS:
+            if _re.search(_re.escape(a), variant.title, _re.IGNORECASE):
+                alt_title = _re.sub(_re.escape(a), b, variant.title, count=1, flags=_re.IGNORECASE)
+                # capitalize the first letter of the swapped phrase to match style
+                if alt_title != variant.title and not any(v.title.lower() == alt_title.lower() for v in title_variants):
+                    title_variants.append(ReleaseSearchVariant(title=alt_title, author=author, languages=None))
+                    logger.debug("Added US/UK title variant: '%s' -> '%s'", variant.title, alt_title)
+                break
+
     # If no titles could be built, fall back to ISBN queries.
     if not title_variants and isbn_candidates:
         title_variants = [
