@@ -441,7 +441,10 @@ def get_unavailable_reason() -> str | None:
             "Direct Download is disabled. Enable the source in Settings and add your mirror URLs."
         )
 
-    if not mirrors.has_aa_mirror_configuration():
+    # shelfmark-local-patch: zlib mirror suffices (2026-12-28).
+    # Anna's Archive is shut down; a configured Z-Library mirror is a valid
+    # direct-download configuration on its own.
+    if not mirrors.has_aa_mirror_configuration() and not mirrors.has_zlib_mirror_configuration():
         return (
             "Direct Download is not configured. Add at least one Anna's Archive mirror URL in "
             "Settings."
