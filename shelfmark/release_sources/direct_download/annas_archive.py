@@ -1881,7 +1881,13 @@ class AnnasArchiveProvider:
     def is_enabled(self) -> bool:
         from shelfmark.core import mirrors
 
-        return mirrors.has_aa_mirror_configuration()
+        # shelfmark-local-patch: a configured Z-Library mirror is a valid
+        # direct-download configuration even without Anna's Archive (AA is
+        # shut down). Matches get_unavailable_reason() patched 2026-12-28.
+        return (
+            mirrors.has_aa_mirror_configuration()
+            or mirrors.has_zlib_mirror_configuration()
+        )
 
     def handles(self, url: str) -> bool:
         from shelfmark.core import mirrors

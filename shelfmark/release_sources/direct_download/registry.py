@@ -4,7 +4,8 @@ import re
 from typing import TYPE_CHECKING
 
 from shelfmark.core.config import config
-from shelfmark.release_sources.direct_download.annas_archive import AnnasArchiveProvider
+from shelfmark.release_sources.direct_download.annas_archive import AnnasArchiveProvider, get_unavailable_reason as _provider_config_reason
+from shelfmark.release_sources.direct_download.zlibrary import ZLibraryProvider
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -13,7 +14,10 @@ if TYPE_CHECKING:
     from shelfmark.release_sources.direct_download.common import DirectDownloadProvider
 
 
-PROVIDER_TYPES = (AnnasArchiveProvider,)
+# shelfmark-local-patch: Z-Library provider (2027-01-01). AA is shut down; the
+# configured Z-Library mirrors now get a real search+download path of their own.
+# Record ids are "zlib:<dl-token>" so provider_for_record routes them by prefix.
+PROVIDER_TYPES = (AnnasArchiveProvider, ZLibraryProvider)
 _AA_MD5_PATTERN = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
 
 
@@ -36,11 +40,20 @@ def get_unavailable_reason(
 ) -> str | None:
     if not config.get("DIRECT_DOWNLOAD_ENABLED", False):
         return "Direct Download is disabled. Enable the source in Settings."
+    # shelfmark-local-patch: delegate to the provider-level gate (2026-12-31).
+    # AnnasArchiveProvider.is_enabled() hard-requires an Anna's Archive mirror,
+    # but Anna's Archive is shut down and a configured Z-Library mirror is a
+    # valid direct-download configuration on its own. annas_archive's own
+    # get_unavailable_reason() was patched 2026-12-28 to accept that; this
+    # registry gate must agree or the source reports unavailable and the UI
+    # hides the tab even though mirrors are configured.
+    provider_reason = _provider_config_reason()
+    if provider_reason:
+        return provider_reason
     if not enabled_providers(providers):
-        return (
-            "Direct Download is not configured. Enable and configure at least one "
-            "download provider in Settings."
-        )
+        # Providers exist and are configured; is_enabled() is only an AA-mirror
+        # probe, so do not treat its False as "unconfigured". Fall through.
+        return None
     return None
 
 
